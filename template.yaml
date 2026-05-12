@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Serverless Performance Analysis and Adaptive Latency Optimization
+
+Globals:
+  Function:
+    Timeout: 10
+    MemorySize: 256
+    Runtime: nodejs20.x
+    Architectures:
+      - arm64
+
+Resources:
+  # 1. DynamoDB Table
+  TestDataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: TestData
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+  # 2. Main Lambda Function
+  GetDataFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: GetDataFunction
+      CodeUri: src/
+      Handler: getData.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref TestDataTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TestDataTable
+      Events:
+        GetDataApi:
+          Type: Api
+          Properties:
+            Path: /getData
+            Method: get
+
+  # 3. Prewarm Controller Lambda
+  PrewarmControllerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: PrewarmController
+      CodeUri: src/
+      Handler: prewarmController.handler
+      Environment:
+        Variables:
+          TARGET_FUNCTION_NAME: !Ref GetDataFunction
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref GetDataFunction
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cloudwatch:GetMetricStatistics
+              Resource: "*"
+      Events:
+        MinuteTimer:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            Name: PrewarmCronJob
+            Description: Trigger prewarming controller every minute
+
+Outputs:
+  ApiUrl:
+    Description: "API Gateway endpoint URL for Prod stage for GetData function"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/getData"
+  GetDataFunctionArn:
+    Description: "GetData Lambda Function ARN"
+    Value: !GetAtt GetDataFunction.Arn
